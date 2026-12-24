@@ -146,9 +146,37 @@ namespace SpawnDev.BlazorJS.WebWorkers
             RemoteInfo = LocalInfo;
             _oninit.SetResult(0);
         }
+        // The browser could not read a message from the other end ("messageerror"): it held something that cannot go there, or the browser failed (Firefox does now and then). The event
+        // does not say which message it was. So each end asks the other which of the calls it waits for are still running there. Messages arrive in order: a call that is not running
+        // then, and has no answer, was lost, or its answer was. It fails; the caller would wait forever.
         private void _port_OnError()
         {
-            JS.Log("_port_OnError");
+            JS.Log("WebWorkers: the browser could not read a message from the other end (messageerror)");
+            Post(new object?[] { "lost" });
+            AskForWaiting();
+        }
+        private void AskForWaiting()
+        {
+            if (RemoteInfo == null && ReadyFlagSent) SendReadyFlag();   // it may have been the other end's ready flag: this asks for it again
+            if (_waiting.Count > 0) Post(new object?[] { "waiting", _waiting.Keys.ToArray() });
+        }
+        /// <summary>
+        /// The calls of the other end that are running here
+        /// </summary>
+        private readonly HashSet<string> _running = new HashSet<string>();
+        /// <summary>
+        /// For tests: so many of the next messages to the other end are lost on the way
+        /// </summary>
+        internal int LoseMessages { get; set; }
+        private void Post(object message, object[]? transferables = null)
+        {
+            if (LoseMessages > 0)
+            {
+                LoseMessages--;
+                _portSimple?.PostMessage(new object?[] { "lose" });
+            }
+            else if (_port != null && transferables != null) _port.PostMessage(message, transferables);
+            else _portSimple?.PostMessage(message);
         }
         private TaskCompletionSource<int> _oninit = new TaskCompletionSource<int>();
         /// <summary>
@@ -167,7 +195,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
             if (_portSimple == null) return;
             ReadyFlagSent = true;
             var needsInfo = RemoteInfo == null;
-            _portSimple.PostMessage(new object?[] { "init", LocalInfo, needsInfo });
+            Post(new object?[] { "init", LocalInfo, needsInfo });
         }
         /// <summary>
         /// Fired when a message event is received from the remote endpoint<br/>
@@ -240,6 +268,28 @@ namespace SpawnDev.BlazorJS.WebWorkers
                                 }
                             }
                             if (needsInfo) SendReadyFlag();
+                        }
+                        break;
+                    case "lose":
+                        _port_OnError();
+                        break;
+                    case "lost":
+                        AskForWaiting();
+                        break;
+                    case "waiting":
+                        {
+                            var requestIds = args.Shift<string[]>(); // 1
+                            Post(new object?[] { "notRunning", requestIds.Where(o => !_running.Contains(o)).ToArray() });
+                        }
+                        break;
+                    case "notRunning":
+                        {
+                            foreach (var requestId in args.Shift<string[]>()) // 1
+                            {
+                                if (!_waiting.Remove(requestId, out var req)) continue;
+                                foreach (var action in _actionHandles.Values.Where(o => o.RequestId == requestId).ToArray()) _actionHandles.Remove(action.Id);
+                                req.TrySetException(new MessageLostException());
+                            }
                         }
                         break;
                     case "cancelToken":
@@ -355,6 +405,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
             try
             {
                 requestId = args.Shift<string>(); // 1
+                _running.Add(requestId);
                 var serializedMethodInfo = args.Shift<string>(); // 2
                 object?[]? callArgs0 = null;
                 methodInfo = SerializableMethodInfo.DeserializeMethodInfo(serializedMethodInfo);
@@ -403,6 +454,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
                 RemoteCancellationTokens.Remove(remoteTokenSource.TokenId);
                 remoteTokenSource.Dispose();
             }
+            _running.Remove(requestId);
             try
             {
                 if (!string.IsNullOrEmpty(requestId) && !noReply)
@@ -442,14 +494,16 @@ namespace SpawnDev.BlazorJS.WebWorkers
 #if DEBUG && false
                     JS.Log("worker.postMessage", new object[] { callbackMsg, transferableList.ToArray() });
 #endif
-                    if (_port != null) _port.PostMessage(callbackMsg, transferableList.ToArray());
-                    else _portSimple?.PostMessage(callbackMsg);
+                    Post(callbackMsg, transferableList.ToArray());
                 }
             }
             catch (Exception ex)
             {
                 // failed to notify remote endpoint of result
                 JS.Log($"Failed to notify remote endpoint of result: {ex.Message}");
+                // the result cannot be sent, but the reason can: the caller would wait forever
+                try { Post(new object?[] { "callback", requestId, FullExceptionString ? ExceptionSerializer.Serialize(ex) : ex.Message, null }); }
+                catch { }
             }
         }
         /// <summary>
@@ -461,7 +515,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
         {
             var outMsg = new List<object?> { "event", eventName };
             if (data != null) outMsg.AddRange(data);
-            _portSimple?.PostMessage(outMsg);
+            Post(outMsg);
         }
         /// <summary>
         /// Sends an event to the remote endpoint
@@ -473,7 +527,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
         {
             var outMsg = new List<object?> { "event", eventName };
             if (data != null) outMsg.AddRange(data);
-            _port?.PostMessage(outMsg, transferableList);
+            if (_port != null) Post(outMsg, transferableList);
         }
         private async Task<object?> LocalCall(Type serviceType, MethodInfo methodInfo, object?[]? args = null)
         {
@@ -543,8 +597,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
             var serviceTypeName = TypeExtensions.GetFullName(serviceType);
             var msgOut = new List<object?> { markedNoReply ? "msgKeyed" : "callKeyed", serviceTypeName, keyTypeName, serviceKey, requestId, targetMethod };
             msgOut.AddRange(msgData);
-            if (_port != null) _port.PostMessage(msgOut, transferable);
-            else _portSimple?.PostMessage(msgOut);
+            Post(msgOut, transferable);
             if (markedNoReply)
             {
                 CheckBusyStateChanged();
@@ -609,8 +662,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
             var msgData = PreSerializeArgs(requestId, methodBase, args, out var transferable);
             var msgOut = new List<object?> { markedNoReply ? "msg" : "call", serviceTypeName, requestId, targetMethod };
             msgOut.AddRange(msgData);
-            if (_port != null) _port.PostMessage(msgOut, transferable);
-            else _portSimple?.PostMessage(msgOut);
+            Post(msgOut, transferable);
             if (markedNoReply)
             {
                 CheckBusyStateChanged();
@@ -776,7 +828,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
                         {
                             // send cancel message to worker
                             var callbackMsg = new List<object?> { "cancelToken", tokenId };
-                            _portSimple?.PostMessage(callbackMsg);
+                            Post(callbackMsg);
                         });
                         ret[i] = tokenId;
                     }
@@ -900,7 +952,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
                         ret[i] = new Action(() =>
                         {
                             var callbackMsg = new List<object?> { "action", requestId, actionId };
-                            _portSimple?.PostMessage(callbackMsg);
+                            Post(callbackMsg);
                         });
                     }
                     else
@@ -909,7 +961,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
                         {
                             var callbackMsg = new List<object?> { "action", requestId, actionId };
                             callbackMsg.AddRange(args);
-                            _portSimple?.PostMessage(callbackMsg);
+                            Post(callbackMsg);
                         }));
                     }
                 }
