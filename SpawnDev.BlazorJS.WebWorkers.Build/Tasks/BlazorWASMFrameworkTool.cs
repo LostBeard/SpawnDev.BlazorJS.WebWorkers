@@ -123,7 +123,8 @@ namespace SpawnDev.BlazorJS.WebWorkers.Build.Tasks
                 var orig = js;
                 if (js.Contains(patchedTag))
                 {
-                    // already patched. skip.
+                    // already patched. But a build or publish does not write a file again that has not changed, so the entry point may still have the patch code of an earlier version of this library.
+                    if (IsBlazorEntryPoint(filename)) UpdatePatchCode(jsFile, js);
                     continue;
                 }
                 var modified = false;
@@ -190,8 +191,7 @@ namespace SpawnDev.BlazorJS.WebWorkers.Build.Tasks
                 }
                 // if the blazor entry point, add patch support code
 
-                var isBlazorWebAssemblyJS = Regex.IsMatch(filename, @"blazor\.webassembly(?:\.[a-z0-9]{10})?\.js");
-                if (isBlazorWebAssemblyJS)
+                if (IsBlazorEntryPoint(filename))
                 {
                     // this is blazor entry point.
                     // add patch support code to this file
@@ -219,6 +219,21 @@ namespace SpawnDev.BlazorJS.WebWorkers.Build.Tasks
                     File.WriteAllText(jsFile, js);
                 }
             }
+        }
+        static bool IsBlazorEntryPoint(string filename) => Regex.IsMatch(filename, @"blazor\.webassembly(?:\.[a-z0-9]{10})?\.js");
+        /// <summary>
+        /// Replaces the patch code at the start of a patched entry point when it is not this version's.<br/>
+        /// ImportPatch writes: tag, new line, patch.js (its last line is "}"), space, new line, space, Blazor's script
+        /// </summary>
+        void UpdatePatchCode(string jsFile, string js)
+        {
+            var patchCode = ReadPatchFile("patch");
+            if (js.Contains(patchCode)) return;
+            var tagEnd = js.IndexOf('\n') + 1;
+            var patchEnd = Regex.Match(js, @"\n\}(?= \r?\n )");
+            if (!js.StartsWith(patchedTag) || !patchEnd.Success) return;
+            File.WriteAllText(jsFile, js.Substring(0, tagEnd) + patchCode + js.Substring(patchEnd.Index + patchEnd.Length));
+            if (Verbose) Console.WriteLine($"Patch code updated: {Path.GetFileName(jsFile)}");
         }
         static bool Verbose = false;
         /// <summary>
