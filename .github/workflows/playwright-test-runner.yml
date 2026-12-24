@@ -52,6 +52,11 @@ jobs:
       shell: bash
       run: ./PlaywrightTestRunner/_test.sh
 
+    # the same tests with WebWorkerPatchFramework=true, .NET 10's checksums in the page and file names with hashes in them
+    - name: Run PlaywrightTestRunner, patched framework
+      shell: bash
+      run: ./PlaywrightTestRunner/_test.sh SpawnDev.BlazorJS.WebWorkers.Demo10
+
     - name: Upload Playwright logs
       if: failure()
       uses: actions/upload-artifact@v4.3.2

@@ -1,7 +1,8 @@
 @echo off
 
-REM test project's directory name
-SET "TestProjectDirName=SpawnDev.BlazorJS.WebWorkers.Demo"
+REM test project's directory name (the first argument, or the demo)
+SET "TestProjectDirName=%~1"
+IF "%TestProjectDirName%"=="" SET "TestProjectDirName=SpawnDev.BlazorJS.WebWorkers.Demo"
 
 REM The page that serves the unit tests
 SET "UnitTestPage=tests"

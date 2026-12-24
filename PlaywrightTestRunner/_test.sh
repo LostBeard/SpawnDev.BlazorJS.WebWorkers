@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-# test project's directory name
-TestProjectDirName="SpawnDev.BlazorJS.WebWorkers.Demo"
+# test project's directory name (the first argument, or the demo)
+TestProjectDirName="${1:-SpawnDev.BlazorJS.WebWorkers.Demo}"
 export TestProjectDirName="$TestProjectDirName"
 
 # The page that serves the unit tests
