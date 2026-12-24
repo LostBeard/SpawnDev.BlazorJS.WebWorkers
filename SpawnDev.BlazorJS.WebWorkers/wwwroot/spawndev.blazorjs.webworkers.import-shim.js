@@ -48,13 +48,14 @@ if (!globalThis.importShim) {
     // patched _framework scripts will call exportShim with their filename and optionally their exports
     // returns the script's exports object which may be modified to finish the export
     globalThis.exportShimValues = {};
+    // .Net 10 fingerprints the files (dotnet.lj50sejlw6.js), and the scripts import each other by the plain name (./dotnet.js), which the page's import map resolves.
+    // A script knows itself by its file's name. So its exports are kept under both names
+    const plainName = filename => filename.replace(/\.[a-z0-9]{10}(?=\.js$)/, '');
+    const exportsOf = filename => globalThis.exportShimValues[filename] ?? globalThis.exportShimValues[plainName(filename)];
     globalThis.exportShim = (filename, moduleExports) => {
-        if (moduleExports) {
-            globalThis.exportShimValues[filename] = moduleExports;
-        } else if (!globalThis.exportShimValues[filename]) {
-            globalThis.exportShimValues[filename] = {};
-        }
-        return globalThis.exportShimValues[filename];
+        moduleExports ??= exportsOf(filename) ?? {};
+        globalThis.exportShimValues[plainName(filename)] = moduleExports;
+        return globalThis.exportShimValues[filename] = moduleExports;
     };
     function hasImportScripts() {
         if (typeof globalThis.importScripts !== void 0) {
@@ -82,16 +83,16 @@ if (!globalThis.importShim) {
         //console.log(`importShim: ${moduleName}`, filename);
         return new Promise(async function (resolve, reject) {
             // _framework module scipts have been modified to call exportShim instead of using export { Var as ExportName, ... }, export default ..., etc.
-            if (globalThis.exportShimValues[filename]) {
-                var moduleExports = globalThis.exportShimValues[filename];
+            if (exportsOf(filename)) {
+                var moduleExports = exportsOf(filename);
                 //console.log(`Pre-resolved: ${moduleName}`, filename, moduleExports);
                 resolve(moduleExports);
                 return;
             }
             if (globalThis.importShimResolver) {
                 var tmp = await globalThis.importShimResolver(moduleName, filename);
-                if (tmp !== void 0 || globalThis.exportShimValues[filename] !== void 0) {
-                    var moduleExports = globalThis.exportShimValues[filename] ?? {};
+                if (tmp !== void 0 || exportsOf(filename) !== void 0) {
+                    var moduleExports = exportsOf(filename) ?? {};
                     tmp ??= {};
                     globalThis.exportShimValues[filename] = Object.assign(moduleExports, tmp);
                     moduleExports = globalThis.exportShimValues[filename];
@@ -104,7 +105,7 @@ if (!globalThis.importShim) {
                     var tmp = await import(moduleName);
                     globalThis.dynamicImportSupported = true;
                     // if the script called exportShim, it may have already set an exportShimValues[filename], so map the return value to the existing on (if one)
-                    var moduleExports = globalThis.exportShimValues[filename] ?? {};
+                    var moduleExports = exportsOf(filename) ?? {};
                     globalThis.exportShimValues[filename] = Object.assign(moduleExports, tmp);
                     moduleExports = globalThis.exportShimValues[filename];
                     resolve(moduleExports);
@@ -117,7 +118,7 @@ if (!globalThis.importShim) {
             if (globalThis.importScriptsSupported) {
                 try {
                     importScripts(moduleName);
-                    var moduleExports = globalThis.exportShimValues[filename] ?? {};
+                    var moduleExports = exportsOf(filename) ?? {};
                     resolve(moduleExports);
                 } catch (e) {
                     reject(e);
