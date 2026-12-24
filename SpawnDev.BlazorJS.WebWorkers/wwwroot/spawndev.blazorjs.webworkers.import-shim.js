@@ -117,7 +117,9 @@ if (!globalThis.importShim) {
             }
             if (globalThis.importScriptsSupported) {
                 try {
-                    importScripts(moduleName);
+                    // the framework's scripts import each other relative to their own folder (./dotnet.js), importScripts would start from the worker's script
+                    var moduleUrl = /^\.{1,2}\//.test(moduleName) ? new URL(moduleName, new URL(`${globalThis.blazorConfig.frameworkFolderName}/`, globalThis.blazorConfig.blazorBaseURI)).toString() : moduleName;
+                    importScripts(moduleUrl);
                     var moduleExports = exportsOf(filename) ?? {};
                     resolve(moduleExports);
                 } catch (e) {
