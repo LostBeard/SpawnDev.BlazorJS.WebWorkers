@@ -580,6 +580,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
                 return await LocalCall(serviceType, serviceKey, methodInfo, args);
             }
             await WhenReady;
+            if (IsDisposed) throw Gone();
             if (_portSimple == null)
             {
                 throw new Exception("ServiceCallDispatcher.Call: port is null.");
@@ -609,9 +610,6 @@ namespace SpawnDev.BlazorJS.WebWorkers
             try
             {
                 using var returnArray = await workerTask.Task;
-                // remove any request callbacks (currently only Action)
-                var keysToRemove = _actionHandles.Values.Where(o => o.RequestId == requestId).Select(o => o.Id).ToArray();
-                foreach (var keyToRemove in keysToRemove) _actionHandles.Remove(keyToRemove);
                 // get result or exception
                 string? err = returnArray.GetItem<string?>(0);
                 if (!string.IsNullOrEmpty(err))
@@ -629,6 +627,9 @@ namespace SpawnDev.BlazorJS.WebWorkers
             }
             finally
             {
+                // remove any request callbacks (currently only Action)
+                var keysToRemove = _actionHandles.Values.Where(o => o.RequestId == requestId).Select(o => o.Id).ToArray();
+                foreach (var keyToRemove in keysToRemove) _actionHandles.Remove(keyToRemove);
                 CheckBusyStateChanged();
             }
         }
@@ -646,6 +647,7 @@ namespace SpawnDev.BlazorJS.WebWorkers
                 return await LocalCall(serviceType, methodBase, args);
             }
             await WhenReady;
+            if (IsDisposed) throw Gone();
             if (_portSimple == null)
             {
                 throw new Exception("ServiceCallDispatcher.Call: port is null.");
@@ -674,9 +676,6 @@ namespace SpawnDev.BlazorJS.WebWorkers
             try
             {
                 using var returnArray = await workerTask.Task;
-                // remove any request callbacks (currently only Action)
-                var keysToRemove = _actionHandles.Values.Where(o => o.RequestId == requestId).Select(o => o.Id).ToArray();
-                foreach (var key in keysToRemove) _actionHandles.Remove(key);
                 // get result or exception
                 string? err = returnArray.GetItem<string?>(0);
                 if (!string.IsNullOrEmpty(err))
@@ -694,6 +693,9 @@ namespace SpawnDev.BlazorJS.WebWorkers
             }
             finally
             {
+                // remove any request callbacks (currently only Action)
+                var keysToRemove = _actionHandles.Values.Where(o => o.RequestId == requestId).Select(o => o.Id).ToArray();
+                foreach (var keyToRemove in keysToRemove) _actionHandles.Remove(keyToRemove);
                 CheckBusyStateChanged();
             }
         }
@@ -1420,7 +1422,14 @@ namespace SpawnDev.BlazorJS.WebWorkers
         {
             if (IsDisposed) return;
             IsDisposed = true;
+            if (!disposing) return;
+            // nobody answers the calls that still wait now, for a result or for the other end to be ready
+            if (_oninit.TrySetException(Gone())) _ = _oninit.Task.Exception;    // (observed: maybe nobody waits for it)
+            var waiting = _waiting.Values.ToArray();
+            _waiting.Clear();
+            foreach (var call in waiting) call.TrySetException(Gone());
         }
+        private ObjectDisposedException Gone() => new ObjectDisposedException(GetType().Name, "The connection to the other instance (worker, window) was disposed; there is no answer to this call. It may have run or not.");
         /// <summary>
         /// Dispose resources
         /// </summary>
