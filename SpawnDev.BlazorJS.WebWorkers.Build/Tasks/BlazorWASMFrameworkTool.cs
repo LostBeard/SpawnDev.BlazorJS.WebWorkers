@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -220,6 +221,57 @@ namespace SpawnDev.BlazorJS.WebWorkers.Build.Tasks
             }
         }
         static bool Verbose = false;
+        /// <summary>
+        /// .Net 10 writes the checksums of the framework's scripts into the app's pages: into the import map ("integrity"), and into the preload link of dotnet.js. It does that before the scripts are patched, and a browser refuses a
+        /// script that does not match its checksum: the app does not start. So the pages get the checksums of the patched scripts here. Only patched files are touched; every other checksum stays as it is.
+        /// </summary>
+        /// <param name="directories">Where the pages are. Directories that do not exist are skipped.</param>
+        public void UpdatePageChecksums(params string[] directories)
+        {
+            foreach (var directory in directories)
+            {
+                if (!Directory.Exists(directory)) continue;
+                foreach (var page in Directory.GetFiles(directory, "*.html", SearchOption.AllDirectories))
+                {
+                    var bytes = File.ReadAllBytes(page);
+                    var hasBom = bytes.Length > 2 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+                    var html = Encoding.UTF8.GetString(bytes, hasBom ? 3 : 0, bytes.Length - (hasBom ? 3 : 0));
+                    if (!html.Contains("sha256-")) continue;
+                    var orig = html;
+                    // <script type="importmap">{ "imports": { "./_framework/dotnet.js": "./_framework/dotnet.lj50sejlw6.js" }, "integrity": { "./_framework/dotnet.js": "sha256-...", "./_framework/dotnet.lj50sejlw6.js": "sha256-..." } }</script>
+                    html = Regex.Replace(html, @"<script\b[^>]*\btype\s*=\s*[""']importmap[""'][^>]*>.*?</script>", (map) =>
+                    {
+                        var realNames = new Dictionary<string, string>();
+                        foreach (Match import in Regex.Matches(map.Value, @"""([^""]*\b_framework/[^""]+\.js)""\s*:\s*""(?!sha\d+-)([^""]+)""")) realNames[import.Groups[1].Value] = import.Groups[2].Value;
+                        return Regex.Replace(map.Value, @"""([^""]*\b_framework/[^""]+\.js)""(\s*:\s*)""sha256-[^""]+""", (entry) =>
+                        {
+                            var name = entry.Groups[1].Value;
+                            var hash = GetPatchedFileHash(realNames.TryGetValue(name, out var realName) ? realName : name);
+                            return hash == null ? entry.Value : $"\"{name}\"{entry.Groups[2].Value}\"sha256-{hash}\"";
+                        });
+                    }, RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                    // <link href="_framework/dotnet.lj50sejlw6.js" rel="preload" as="script" fetchpriority="high" crossorigin="anonymous" integrity="sha256-..." />
+                    html = Regex.Replace(html, @"<(?:link|script)\b[^>]*\bintegrity\s*=[^>]*>", (tag) =>
+                    {
+                        var source = Regex.Match(tag.Value, @"\b(?:href|src)\s*=\s*[""']([^""']*\b_framework/[^""']+\.js)[""']", RegexOptions.IgnoreCase);
+                        var hash = source.Success ? GetPatchedFileHash(source.Groups[1].Value) : null;
+                        return hash == null ? tag.Value : Regex.Replace(tag.Value, @"(\bintegrity\s*=\s*[""'])sha256-[^""']+", (m) => $"{m.Groups[1].Value}sha256-{hash}", RegexOptions.IgnoreCase);
+                    }, RegexOptions.IgnoreCase);
+                    if (html == orig) continue;
+                    File.WriteAllText(page, html, new UTF8Encoding(hasBom));
+                    if (Verbose) Console.WriteLine($"Page checksums updated: {page}");
+                }
+            }
+        }
+        /// <summary>
+        /// The checksum of a script of the _framework folder, or null when it is not there or not patched
+        /// </summary>
+        string GetPatchedFileHash(string url)
+        {
+            var file = Path.Combine(FrameworkDir, url.Substring(url.LastIndexOf('/') + 1));
+            if (!File.Exists(file) || !File.ReadAllText(file).StartsWith(patchedTag)) return null;
+            return FileHasher.GetFileHashBase64(file);
+        }
         public void VerifyAssetsManifest()
         {
             if (string.IsNullOrEmpty(AssetManifestFilePath) || !File.Exists(AssetManifestFilePath))

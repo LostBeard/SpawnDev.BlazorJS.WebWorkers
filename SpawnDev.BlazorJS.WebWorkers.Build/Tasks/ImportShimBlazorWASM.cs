@@ -47,6 +47,8 @@ namespace SpawnDev.BlazorJS.WebWorkers.Build.Tasks
             // patch Blazor _framework files to allow running in non-window scopes
             // this needs to run after build and after publish
             blazorPatchTool.ImportPatch();
+            // The app's pages name checksums of the files that were just patched. A published page is in the output; the page of a normal build, which the dev server uses, is in the intermediate folder.
+            blazorPatchTool.UpdatePageChecksums(PublishMode ? OutputWwwroot : Path.GetFullPath(Path.Combine(ProjectDir, IntermediateOutputPath, "staticwebassets", "htmlassetplaceholders", "build")));
             // if the app has an `service-worker-assets.js` file, some hashes may need to be updated due to file patching
             // as this file is not normally used during debugging, it is only checked during publish.
             // most patched files will already have the correct hash, but usually the Blazor build process overwrites 1 of them during publish
